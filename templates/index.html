@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Proxy Tools</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+{% macro icon(name) -%}
+<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#{{ name }}"></use></svg>
+{%- endmacro %}
+{% macro export_menu(id, pool=false) -%}
+<details class="export" id="{{ id }}">
+  <summary>{{ icon('download') }} Ekspor {{ icon('chevron-down') }}</summary>
+  <div>
+    <label for="{{ id }}-scope">Isi ekspor</label>
+    <select id="{{ id }}-scope">
+      <option value="active" {% if pool %}selected{% endif %}>Hanya proxy aktif</option>
+      <option value="all" {% if not pool %}selected{% endif %}>{{ 'Semua anggota pool' if pool else 'Sesuai filter tabel' }}</option>
+    </select>
+    {% for key,description in [('txt','Alamat'),('csv','Tabel'),('tsv','Tabel dengan tab'),('json','Data lengkap'),('jsonl','JSON per baris')] %}
+    <a data-export="{{ key }}" href="/api/export/{{ 'pool/' if pool else '' }}{{ key }}">{{ icon('file-down') }} {{ key|upper }} · {{ description }}</a>
+    {% endfor %}
+  </div>
+</details>
+{%- endmacro %}
+<body>
+  <header>
+    <div class="frame masthead">
+      <a href="/" class="brand"><span>{{ icon('layers') }}</span>Proxy Tools</a>
+      <nav aria-label="Navigasi">
+        <button data-view="collection" aria-pressed="true">{{ icon('database') }} Koleksi</button>
+        <button data-view="reports" aria-pressed="false">{{ icon('globe') }} Laporan <small id="report-count"></small></button>
+        <button data-view="favorites" aria-pressed="false">{{ icon('star') }} Favorit <small id="fav-count"></small></button>
+        <button data-view="pool" aria-pressed="false">{{ icon('network') }} Pool & API</button>
+      </nav>
+      <div class="local" id="local"><i></i> Lokal</div>
+      <button id="schedule" title="Jadwal pembaruan otomatis" aria-label="Jadwal pembaruan otomatis">{{ icon('clock-3') }} <span>Jadwal</span></button>
+      <button class="square" id="reload" title="Muat ulang data" aria-label="Muat ulang data">{{ icon('refresh-cw') }}</button>
+    </div>
+  </header>
+  <main class="frame">
+    <section class="hero">
+      <div><h1 id="title">Koleksi proxy</h1><p id="subtitle">{{ sources|length }} sumber publik · HTTP, HTTPS, SOCKS4 dan SOCKS5</p></div>
+      <div class="actions">
+        <button data-dialog="import-dialog">{{ icon('upload') }} Impor</button>
+        <button data-dialog="source-dialog">{{ icon('cloud-download') }} Ambil dari sumber</button>
+        <button id="sync" class="primary" hidden>{{ icon('refresh-cw') }} Perbarui laporan</button>
+        <button class="primary" id="check-filtered" disabled>{{ icon('activity') }} Periksa proxy</button>
+      </div>
+    </section>
+    <div class="metrics" aria-label="Filter hasil lokal" id="metrics">
+    {% for key,label,symbol in [('total','Semua proxy','server'),('active','Aktif lokal','circle-check'),('failed','Gagal','circle-x'),('pending','Belum diperiksa','clock-3')] %}
+      <button class="metric {{ key }}" data-status="{{ '' if key=='total' else key }}" aria-pressed="{{ 'true' if key=='total' else 'false' }}">
+        <span class="metric-icon">{{ icon(symbol) }}</span>
+        <span><span id="label-{{ key }}">{{ label }}</span><strong id="stat-{{ key }}">—</strong></span>
+        {{ icon('arrow-up-right') }}
+      </button>
+    {% endfor %}
+    </div>
+    <section class="job" id="job" hidden aria-label="Progres pekerjaan">
+      <div class="job-line">{{ icon('activity') }}<strong id="job-title"></strong><span id="job-count"></span>
+        <button id="job-stop">{{ icon('square') }} Hentikan</button>
+        <button id="job-dismiss" class="square" aria-label="Tutup progres">{{ icon('x') }}</button>
+      </div>
+      <progress id="job-progress" max="1" value="0" aria-label="Progres pekerjaan"></progress>
+      <ul id="job-errors" hidden></ul>
+    </section>
+    <section class="inventory" aria-labelledby="inventory-title">
+      <div class="section-header">
+        <h2 id="inventory-title">Daftar proxy</h2><span id="match-count"></span>
+        <div class="actions">
+          <button type="button" id="clear-filters" hidden>{{ icon('rotate-ccw') }} Reset</button>
+          <button id="more" aria-expanded="false" aria-controls="more-filters">{{ icon('sliders-horizontal') }} Filter</button>
+          {{ export_menu('export-menu') }}
+        </div>
+      </div>
+      <form id="filters">
+        <div class="filters">
+          <label class="search">{{ icon('search') }}<input aria-label="Cari proxy" name="q" type="search" placeholder="Cari IP atau port…" maxlength="150"><kbd>/</kbd></label>
+          <label>{{ icon('network') }}<select name="protocol" aria-label="Protokol"><option value="">Semua protokol</option>{% for protocol in protocols %}<option value="{{ protocol }}">{{ protocol|upper }}</option>{% endfor %}</select></label>
+          <label id="origin-filter">{{ icon('layers') }}<select name="source" aria-label="Sumber"><option value="">Semua sumber</option>{% for source in sources %}<option>{{ source.name }}</option>{% endfor %}<option>Impor</option></select></label>
+          <label id="country-filter" hidden>{{ icon('map-pin') }}<select disabled name="country" aria-label="Negara"><option value="">Semua negara</option></select></label>
+          <label>{{ icon('arrow-down-wide-narrow') }}<select name="sort" aria-label="Urutkan"><option value="fastest">Tercepat</option><option value="newest">Terbaru masuk</option><option value="checked">Terakhir diperiksa</option><option value="address">Alamat A–Z</option></select></label>
+        </div>
+        <div id="more-filters" class="filters" hidden>
+          <label>{{ icon('gauge') }}<select name="max_latency" aria-label="Latensi"><option value="">Semua latensi</option>{% for ms in [100,250,500,1000,3000,5000] %}<option value="{{ ms }}">≤ {{ ms }} ms</option>{% endfor %}</select></label>
+          <label>{{ icon('clock-3') }}<select name="hours" aria-label="Waktu ukur"><option value="">Semua waktu</option>{% for hours in [1,6,12,24] %}<option value="{{ hours }}">{{ hours }} jam terakhir</option>{% endfor %}</select></label>
+          <label id="provider-filter" hidden>{{ icon('radio') }}<select name="provider" disabled aria-label="Penyedia"><option value="">Semua penyedia</option>{% for provider in providers %}<option>{{ provider }}</option>{% endfor %}</select></label>
+        </div>
+      </form>
+      <div class="table-scroll" tabindex="0" aria-label="Tabel hasil proxy">
+        <table>
+          <thead><tr>
+            <th aria-label="Favorit">{{ icon('star') }}</th><th>Alamat proxy</th><th>Protokol</th><th id="state-head">Status lokal</th>
+            <th><button type="button" id="speed-sort"><span id="speed-label">Latensi</span> {{ icon('arrow-down-wide-narrow') }}</button></th>
+            <th id="meta-head">IP keluar</th><th id="source-head">Sumber</th><th id="date-head">Diperiksa</th><th>Aksi</th>
+          </tr></thead>
+          <tbody id="results"><tr><td colspan="9" class="empty">Memuat daftar proxy…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="pagination">
+        <label>Baris <select id="page-size"><option>25</option><option>50</option><option>100</option></select></label>
+        <div class="actions"><button class="square" id="prev" disabled aria-label="Halaman sebelumnya">{{ icon('chevron-left') }}</button><span id="page">1 / 1</span><button class="square" id="next" disabled aria-label="Halaman berikutnya">{{ icon('chevron-right') }}</button></div>
+      </div>
+    </section>
+    <section id="pool" hidden>
+      <div class="pool-layout">
+        <div class="inventory pool-panel">
+          <div class="section-header"><h2>Anggota pool</h2><span id="pool-count"></span></div>
+          <form id="add-member" class="actions">
+            <input name="url" aria-label="URL proxy privat" placeholder="http://127.0.0.1:8080" spellcheck="false" required maxlength="128" autocomplete="off">
+            <button class="primary">{{ icon('server') }} Tambah</button>
+          </form>
+          <p>Masukkan proxy milikmu dengan IP privat atau loopback. Gunakan HTTP, HTTPS, SOCKS4, atau SOCKS5.</p>
+          <div class="actions">
+            <button id="pool-check" disabled>{{ icon('activity') }} Cek otomatis</button>
+            {{ export_menu('pool-export', true) }}
+          </div>
+          <p>Pemeriksaan mencakup anggota yang diaktifkan saat dimulai dan berjalan hingga antrean habis. Koneksi diuji melalui HTTPS ke ipify.</p>
+          <div id="member-list"></div>
+          <div class="actions rotate">
+            <select id="pool-protocol" aria-label="Protokol rotasi">
+              <option value="">Semua protokol</option>
+              {% for p in protocols %}<option value="{{ p }}">{{ p|upper }}</option>{% endfor %}
+            </select>
+            <button id="pool-next">{{ icon('refresh-cw') }} Ambil berikutnya</button>
+          </div>
+          <p id="pool-rotation-note">Rotasi memilih anggota yang diaktifkan dan lolos uji terakhir.</p>
+          <output id="assignment" hidden></output>
+        </div>
+        <div class="integration-stack">
+          <div class="inventory pool-panel">
+            <h2>{{ icon('layers') }} API lokal</h2>
+            <p>Setiap permintaan memilih satu proxy aktif secara bergiliran. Aplikasi pemanggil menggunakan alamat tersebut untuk koneksinya.</p>
+            <div class="actions">
+              <button id="copy-key">{{ icon('copy') }} Salin kunci</button>
+              <button id="renew-key">{{ icon('refresh-cw') }} Buat kunci</button>
+            </div>
+            <details><summary>Contoh PowerShell {{ icon('chevron-down') }}</summary>
+              <p>Salin kunci lalu jalankan contoh ini untuk melihat anggota dan meminta satu alamat.</p>
+              <pre id="api-example">$poolKey = Get-Clipboard
+$headers = @{ Authorization = "Bearer $poolKey" }
+$base = "{{ request.host_url }}api/v1/pool"
+Invoke-RestMethod $base -Headers $headers
+Invoke-RestMethod "$base/next" -Method Post -Headers $headers -ContentType 'application/json' -Body '{}'</pre>
+              <button id="copy-api">{{ icon('copy') }} Salin contoh</button>
+              <p>Gunakan <code>{"protocol":"http"}</code> untuk meminta protokol tertentu. Setiap protokol memiliki urutannya sendiri.</p>
+            </details>
+          </div>
+          <div class="inventory pool-panel">
+            <h2>{{ icon('network') }} MCP untuk AI</h2>
+            <p>Enam alat baca-saja melalui stdio untuk ringkasan, protokol, sumber, laporan, hasil lokal, dan statistik pool.</p>
+            <button id="copy-mcp">{{ icon('copy') }} Salin konfigurasi MCP</button>
+            <details><summary>Konfigurasi JSON {{ icon('chevron-down') }}</summary><pre id="mcp-config">{{ mcp_config|tojson(indent=2) }}</pre></details>
+          </div>
+        </div>
+      </div>
+    </section>
+    <footer>Uji lokal melalui HTTPS ke <a href="https://www.ipify.org/" target="_blank" rel="noreferrer">ipify</a>. Hasil dapat berubah seiring waktu.</footer>
+  </main>
+  <div id="notice" role="status" hidden></div>
+  <dialog id="schedule-dialog" aria-labelledby="schedule-title">
+    <form id="schedule-form" class="dialog-body">
+      <div class="dialog-header"><h2 id="schedule-title">Pembaruan otomatis</h2><button type="button" data-close aria-label="Tutup">{{ icon('x') }}</button></div>
+      <p>Jadwal berjalan selama server lokal aktif, meski tab ditutup. Pembaruan tidak menjalankan uji koneksi proxy.</p>
+      {% for key,label,symbol in [('collect','Semua sumber','cloud-download'),('reports','Laporan penyedia','globe')] %}
+      <section class="schedule-row">
+        <label for="interval-{{ key }}">{{ icon(symbol) }} {{ label }}</label>
+        <select name="{{ key }}" id="interval-{{ key }}">
+          {% for minutes in intervals[key] %}
+          <option value="{{ minutes }}">{% if not minutes %}Nonaktif{% elif minutes < 60 %}Setiap {{ minutes }} menit{% else %}Setiap {{ minutes // 60 }} jam{% endif %}</option>
+          {% endfor %}
+        </select>
+        <p id="next-{{ key }}"></p>
+        <p id="last-{{ key }}"></p>
+      </section>
+      {% endfor %}
+      <p>Jadwal yang terlewat dijalankan sekali saat server kembali aktif. Jika ada proses lain, pembaruan menunggu giliran.</p>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" data-close>Batal</button><button type="submit" class="primary">{{ icon('circle-check') }} Simpan jadwal</button></div>
+    </form>
+  </dialog>
+  <dialog id="detail-dialog">
+    <div class="dialog-body">
+      <div class="dialog-header"><h2>Detail proxy</h2><button data-close aria-label="Tutup">{{ icon('x') }}</button></div>
+      <code id="detail-url"></code>
+      <dl id="detail-fields"></dl>
+      <div class="dialog-actions">
+        <button id="detail-copy">{{ icon('copy') }} Salin</button>
+        <button id="detail-check" class="primary">{{ icon('activity') }} Periksa lokal</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="source-dialog">
+    <form id="source-form" class="dialog-body">
+      <div class="dialog-header"><h2>Ambil dari sumber</h2><button type="button" data-close aria-label="Tutup">{{ icon('x') }}</button></div>
+      <div class="source-types" role="group" aria-label="Jenis sumber">
+        <button type="button" data-category="all" aria-pressed="true">Semua <small>{{ sources|length }}</small></button>
+        <button type="button" data-category="github" aria-pressed="false">{{ icon('layers') }} GitHub <small>{{ sources|selectattr('category','equalto','github')|list|length }}</small></button>
+        <button type="button" data-category="web" aria-pressed="false">{{ icon('globe') }} Web <small>{{ sources|selectattr('category','equalto','web')|list|length }}</small></button>
+      </div>
+      <label class="search">{{ icon('search') }}<input type="search" id="source-search" placeholder="Cari nama sumber atau domain" aria-label="Cari sumber"></label>
+      <div class="source-actions">
+        <label><input id="select-all" type="checkbox" checked> Pilih semua</label>
+        <span id="source-count"></span>
+      </div>
+      <div class="source-list">
+        {% for source in sources %}
+        <div>
+          <label>
+            <input type="checkbox" name="sources" value="{{ source.name }}" data-feeds="{{ source.feeds|length }}" data-kind="{{ source.category }}" checked>
+            <span>{{ source.name }}<small>{{ source.feeds|length }} daftar</small></span>
+          </label>
+          <a href="{{ source.project }}" target="_blank" rel="noreferrer" aria-label="Buka {{ source.name }}">{{ 'GitHub' if source.category=='github' else 'Web' }} {{ icon('external-link') }}</a>
+        </div>
+        {% endfor %}
+        <p id="no-source" hidden>Tidak ada sumber yang cocok.</p>
+      </div>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" id="retry" hidden>Pilih yang gagal</button><button class="primary" type="submit">{{ icon('cloud-download') }} Ambil daftar</button></div>
+    </form>
+  </dialog>
+  <dialog id="import-dialog">
+    <form id="import-form" class="dialog-body">
+      <div class="dialog-header"><h2>Impor daftar</h2><button type="button" data-close aria-label="Tutup">{{ icon('x') }}</button></div>
+      <p>Impor alamat dan protokol. Status serta latensi berasal dari pemeriksaan lokal.</p>
+      <label class="field">TXT, CSV, TSV, JSON atau JSONL · hingga 512 MiB<input name="file" id="import-file" type="file" accept=".txt,.csv,.tsv,.json,.jsonl,.ndjson"></label>
+      <button type="button" id="remove-file" hidden>{{ icon('x') }} Lepas berkas</button>
+      <label class="field">Alamat proxy<textarea name="text" required rows="7" spellcheck="false" placeholder="socks5://IP:PORT"></textarea></label>
+      <label class="field">Protokol untuk alamat tanpa skema<select name="protocol">{% for protocol in protocols %}<option value="{{ protocol }}">{{ protocol | upper }}</option>{% endfor %}</select></label>
+      <p>Untuk tabel, gunakan kolom <code>url</code> atau <code>ip</code> dan <code>port</code>. Kolom <code>protocol</code> opsional.</p>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" data-close>Batal</button><button class="primary" type="submit">{{ icon('upload') }} Impor daftar</button></div>
+    </form>
+  </dialog>
+  <dialog id="check-dialog">
+    <form id="check-form" class="dialog-body">
+      <div class="dialog-header"><h2>Periksa proxy</h2><button type="button" data-close aria-label="Tutup">{{ icon('x') }}</button></div>
+      <p id="check-scope"></p>
+      <div class="check-fields">
+        <label class="field">Timeout (detik)<input name="timeout" type="number" value="6" min="2" max="25" required></label>
+        <label class="field">Koneksi paralel<input name="workers" type="number" value="8" min="1" max="24" required></label>
+      </div>
+      <label class="field" id="limit-field">Maksimum proxy<input name="limit" type="number" value="25" min="1" max="100" required></label>
+      <p class="muted">Target <code>{{ check_url }}</code></p>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" data-close>Batal</button><button class="primary" type="submit">{{ icon('play') }} Mulai pemeriksaan</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
